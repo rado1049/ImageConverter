@@ -95,10 +95,10 @@ impl Default for UpdaterConfig {
         Self {
             github: GitHubConfig {
                 owner: option_env!("IMAGE_CONVERTER_GITHUB_OWNER")
-                    .unwrap_or("your-username")
+                    .unwrap_or("rado1049")
                     .to_string(),
                 repo: option_env!("IMAGE_CONVERTER_GITHUB_REPO")
-                    .unwrap_or("your-repo")
+                    .unwrap_or("ImageConverter")
                     .to_string(),
                 // ビルド時にCargoのバージョンがあれば取得し、なければ "0.1.0" にフォールバックする
                 current_version: option_env!("CARGO_PKG_VERSION")
@@ -399,15 +399,29 @@ impl Updater {
         };
         let mut config = config;
         let build_defaults = UpdaterConfig::default();
+        let mut migrated_placeholders = false;
         if config.github.owner == "your-username" {
             config.github.owner = build_defaults.github.owner;
+            migrated_placeholders = true;
         }
         if config.github.repo == "your-repo" {
             config.github.repo = build_defaults.github.repo;
+            migrated_placeholders = true;
         }
-        config.github.current_version = build_defaults.github.current_version;
         if config.github.asset_name_pattern == "app-windows-x86_64.exe" {
             config.github.asset_name_pattern = build_defaults.github.asset_name_pattern;
+            migrated_placeholders = true;
+        }
+        config.github.current_version = build_defaults.github.current_version;
+        if migrated_placeholders {
+            let toml_str = Self::render_annotated_toml(&config);
+            if let Err(error) = fs::write(&path, toml_str) {
+                eprintln!(
+                    "[Warning] Failed to update placeholder values in '{}': {}",
+                    path.display(),
+                    error
+                );
+            }
         }
 
         // GitHub API 要求に必要な共通HTTPヘッダーを構築する
