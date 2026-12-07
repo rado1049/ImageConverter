@@ -1,0 +1,10 @@
+# Generated automatically at %APPDATA%\ImageConverter\settings.toml on Windows.
+# Copy these settings into that file to customize the startup defaults.
+format = "png"
+output_dir = ""
+custom_output_dir = false
+name_template = "{name}"
+jpeg_quality = 90
+png_compression = 6
+gif_colors = 256
+ico_sizes = [16, 32, 48, 64, 128, 256]

@@ -1,0 +1,44 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release assets
+        shell: pwsh
+        run: |
+          $tagVersion = $env:GITHUB_REF_NAME.TrimStart('v')
+          $manifest = Get-Content Cargo.toml -Raw
+          if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Could not read the package version from Cargo.toml"
+          }
+          if ($Matches[1] -ne $tagVersion) {
+            throw "Tag version v$tagVersion does not match Cargo.toml version $($Matches[1])"
+          }
+
+          $repository = $env:GITHUB_REPOSITORY.Split('/')
+          $env:IMAGE_CONVERTER_GITHUB_OWNER = $repository[0]
+          $env:IMAGE_CONVERTER_GITHUB_REPO = $repository[1]
+          cargo build --locked --release
+
+          $asset = "ImageConverter-windows-x86_64.exe"
+          Copy-Item "target\release\ImageConverter.exe" $asset
+          $hash = (Get-FileHash -Algorithm SHA256 $asset).Hash.ToLowerInvariant()
+          "$hash  $asset" | Set-Content -Encoding ascii "$asset.sha256"
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ImageConverter-windows-x86_64.exe
+            ImageConverter-windows-x86_64.exe.sha256

@@ -1,0 +1,28 @@
+# GitHub repository and release settings
+[github]
+# GitHub repository owner (username or organization)
+owner = "rado1049"
+# GitHub repository name
+repo = "ImageConverter"
+# Current application version (e.g. "0.1.0")
+current_version = "0.1.0"
+# Include pre-release versions when checking updates
+include_prerelease = false
+# Target binary asset filename pattern to download
+asset_name_pattern = "ImageConverter-windows-x86_64.exe"
+
+# Updater runtime behavior settings
+[behavior]
+# Require and verify a matching .sha256 checksum asset
+require_checksum = true
+# Create a .bak backup of the current binary before replacing it
+backup_binary = true
+# Continue running without aborting on non-fatal or partial errors
+continue_on_error = true
+
+# Protected configuration files merged item-by-item with user confirmation
+[[protected_configs]]
+# Local path of the configuration file to protect
+local_path = "config.toml"
+# Asset filename of the latest default template in GitHub Releases
+remote_asset_name = "config.default.toml"
