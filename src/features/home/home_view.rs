@@ -107,7 +107,7 @@ impl HomeView {
             file_sizes: Vec::new(),
             file_dimensions: Vec::new(),
             output_dir,
-            name_template: settings.name_template,
+            name_template: "{name}".to_string(),
             format: settings.format,
             jpeg_quality: settings.jpeg_quality.clamp(1, 100),
             png_compression: settings.png_compression.min(9),
@@ -150,7 +150,6 @@ impl HomeView {
                 .as_ref()
                 .map(|path| path.display().to_string()),
             custom_output_dir: self.output_dir.is_some(),
-            name_template: self.name_template.clone(),
             jpeg_quality: self.jpeg_quality,
             png_compression: self.png_compression,
             gif_colors: self.gif_colors,
@@ -1226,75 +1225,6 @@ impl Render for HomeView {
                                     )
                             })),
                     ))
-                    .child(Self::render_group(
-                        "トリミング",
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(Self::form_row(
-                                "画像上をドラッグして範囲指定",
-                                Self::utility_button(
-                                    "トリミング...",
-                                    false,
-                                    cx.listener(Self::open_crop_view),
-                                ),
-                            ))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child("切り出し範囲の指定・変更はプレビュー画面で行います"),
-                            ),
-                    ))
-                    .child(Self::render_group(
-                        "画像サイズ",
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(Self::form_row(
-                                "選択した元画像",
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(source_dimensions),
-                            ))
-                            .child(Self::form_row(
-                                "出力サイズ",
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(format!(
-                                        "{} px × {} px",
-                                        self.output_width, self.output_height
-                                    )),
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(self.dimension_input(
-                                        "幅",
-                                        GeometryField::OutputWidth,
-                                        cx,
-                                    ))
-                                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("×"))
-                                    .child(self.dimension_input(
-                                        "高さ",
-                                        GeometryField::OutputHeight,
-                                        cx,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child("クリックして px 数値を入力。トリミング適用時は切り出しサイズを設定"),
-                            ),
-                    ))
                     // 4. フォーマット詳細オプション
                     .child(Self::render_group(
                         "変換オプション",
@@ -1378,7 +1308,78 @@ impl Render for HomeView {
                             .into_any_element(),
                         },
                     ))
-                    // 5. ステータス / 進捗（Rufus風の緑プログレスバー）
+                    // 5. トリミング
+                    .child(Self::render_group(
+                        "トリミング",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(Self::form_row(
+                                "画像上をドラッグして範囲指定",
+                                Self::utility_button(
+                                    "トリミング...",
+                                    false,
+                                    cx.listener(Self::open_crop_view),
+                                ),
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("切り出し範囲の指定・変更はプレビュー画面で行います"),
+                            ),
+                    ))
+                    // 6. 画像サイズ
+                    .child(Self::render_group(
+                        "画像サイズ",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(Self::form_row(
+                                "選択した元画像",
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(source_dimensions),
+                            ))
+                            .child(Self::form_row(
+                                "出力サイズ",
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(format!(
+                                        "{} px × {} px",
+                                        self.output_width, self.output_height
+                                    )),
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(self.dimension_input(
+                                        "幅",
+                                        GeometryField::OutputWidth,
+                                        cx,
+                                    ))
+                                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("×"))
+                                    .child(self.dimension_input(
+                                        "高さ",
+                                        GeometryField::OutputHeight,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("クリックして px 数値を入力。トリミング適用時は切り出しサイズを設定"),
+                            ),
+                    ))
+                    // 7. ステータス / 進捗（Rufus風の緑プログレスバー）
                     .child(Self::render_group(
                         "ステータス",
                         div()

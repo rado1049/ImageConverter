@@ -13,7 +13,6 @@ pub struct AppSettings {
     pub format: OutputFormat,
     pub output_dir: Option<String>,
     pub custom_output_dir: bool,
-    pub name_template: String,
     pub jpeg_quality: u8,
     pub png_compression: u8,
     pub gif_colors: usize,
@@ -26,7 +25,6 @@ impl Default for AppSettings {
             format: OutputFormat::Png,
             output_dir: None,
             custom_output_dir: false,
-            name_template: "{name}".to_string(),
             jpeg_quality: 90,
             png_compression: 6,
             gif_colors: 256,
@@ -52,12 +50,13 @@ pub fn load_settings(path: &PathBuf) -> (AppSettings, Option<String>) {
     match fs::read_to_string(path) {
         Ok(contents) => match toml::from_str::<AppSettings>(&contents) {
             Ok(settings) => {
-                let has_legacy_temporary_size = contents
+                let has_legacy_settings_to_remove = contents
                     .parse::<toml::Value>()
                     .ok()
                     .and_then(|value| {
                         value.as_table().map(|table| {
-                            table.contains_key("output_width")
+                            table.contains_key("name_template")
+                                || table.contains_key("output_width")
                                 || table.contains_key("output_height")
                                 || table.contains_key("crop_x")
                                 || table.contains_key("crop_y")
@@ -66,7 +65,7 @@ pub fn load_settings(path: &PathBuf) -> (AppSettings, Option<String>) {
                         })
                     })
                     .unwrap_or(false);
-                if has_legacy_temporary_size {
+                if has_legacy_settings_to_remove {
                     match save_settings(path, &settings) {
                         Ok(()) => (settings, None),
                         Err(error) => (
@@ -164,7 +163,6 @@ mod tests {
             format: OutputFormat::Ico,
             output_dir: Some("C:\\Images\\out".to_string()),
             custom_output_dir: true,
-            name_template: "{name}_icon".to_string(),
             jpeg_quality: 75,
             png_compression: 8,
             gif_colors: 64,
@@ -176,8 +174,8 @@ mod tests {
         assert_eq!(restored.format, OutputFormat::Ico);
         assert_eq!(restored.output_dir, settings.output_dir);
         assert!(restored.custom_output_dir);
-        assert_eq!(restored.name_template, settings.name_template);
         assert_eq!(restored.ico_sizes, vec![16, 32, 256]);
+        assert!(!toml.contains("name_template"));
         assert!(!toml.contains("output_width"));
         assert!(!toml.contains("output_height"));
         assert!(!toml.contains("crop_width"));
@@ -199,6 +197,7 @@ crop_x = 10
 crop_y = 20
 crop_width = 300
 crop_height = 200
+name_template = "persisted_custom_name"
 "#,
         )
         .unwrap();
@@ -211,6 +210,21 @@ crop_height = 200
         assert!(!saved.contains("crop_y"));
         assert!(!saved.contains("crop_width"));
         assert!(!saved.contains("crop_height"));
+        assert!(!saved.contains("name_template"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_name_template_is_removed_from_existing_settings() {
+        let path = std::env::temp_dir().join(format!(
+            "image-converter-settings-legacy-name-{}.toml",
+            std::process::id()
+        ));
+        fs::write(&path, "name_template = \"previous_custom_name\"\n").unwrap();
+        let (_, warning) = load_settings(&path);
+        assert!(warning.is_none());
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("name_template"));
         fs::remove_file(path).unwrap();
     }
 

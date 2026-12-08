@@ -3,7 +3,6 @@
 format = "png"
 output_dir = ""
 custom_output_dir = false
-name_template = "{name}"
 jpeg_quality = 90
 png_compression = 6
 gif_colors = 256

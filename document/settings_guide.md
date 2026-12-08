@@ -6,7 +6,7 @@
 %APPDATA%\ImageConverter\settings.toml
 ```
 
-起動時に選択した変換形式、出力先、ファイル名テンプレート、JPEG品質、PNG圧縮レベル、GIF色数、ICOサイズを読み込みます。各設定を変更するとすぐに保存されるため、次回起動時も前回の値が使われます。選択した入力ファイルと変換ログは保存しません。
+起動時に選択した変換形式、出力先、JPEG品質、PNG圧縮レベル、GIF色数、ICOサイズを読み込みます。各設定を変更するとすぐに保存されるため、次回起動時も前回の値が使われます。選択した入力ファイル、出力ファイル名、変換ログは保存しません。出力ファイル名は選択した画像と同じ名前が初期値です。
 
 ## 設定例
 
@@ -14,7 +14,6 @@
 format = "png"
 output_dir = ""
 custom_output_dir = false
-name_template = "{name}"
 jpeg_quality = 90
 png_compression = 6
 gif_colors = 256
@@ -24,7 +23,6 @@ ico_sizes = [16, 32, 48, 64, 128, 256]
 - `format`: `jpg` / `png` / `gif` / `ico` / `webp`
 - `output_dir`: `custom_output_dir = true` の場合に使う出力先絶対パス
 - `custom_output_dir`: `false` なら入力画像ごとの元フォルダへ保存
-- `name_template`: `{name}` は元ファイル名に置換。複数ファイルでは、固定名に連番を追加
 - `jpeg_quality`: 1〜100
 - `png_compression`: 0〜9
 - `gif_colors`: 16 / 32 / 64 / 128 / 256
