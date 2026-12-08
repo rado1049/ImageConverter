@@ -102,7 +102,7 @@ impl HomeView {
         } else {
             None
         };
-        Self {
+        let view = Self {
             files: Vec::new(),
             file_sizes: Vec::new(),
             file_dimensions: Vec::new(),
@@ -134,7 +134,12 @@ impl HomeView {
             completed: 0,
             is_converting: false,
             is_checking_update: false,
-        }
+        };
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |view, cx| view.begin_update_check(cx, true));
+        })
+        .detach();
+        view
     }
 
     fn persist_settings(&mut self, cx: &mut Context<Self>) {
@@ -576,11 +581,22 @@ impl HomeView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begin_update_check(cx, false);
+    }
+
+    fn begin_update_check(&mut self, cx: &mut Context<Self>, startup: bool) {
         if self.is_checking_update {
             return;
         }
         self.is_checking_update = true;
-        self.log("GitHubで更新を確認しています...".to_string(), cx);
+        self.log(
+            if startup {
+                "起動時に更新を確認しています...".to_string()
+            } else {
+                "GitHubで更新を確認しています...".to_string()
+            },
+            cx,
+        );
         cx.notify();
         let update_window_bounds = WindowBounds::centered(size(px(360.), px(190.)), cx);
 
@@ -628,6 +644,9 @@ impl HomeView {
                 view.log(log_message, cx);
                 cx.notify();
             });
+            if startup && release_to_open.is_none() {
+                return;
+            }
             match cx.open_window(
                 WindowOptions {
                     window_bounds: Some(update_window_bounds),
