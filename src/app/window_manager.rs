@@ -2,6 +2,7 @@ use gpui::{AnyWindowHandle, App};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AuxiliaryWindowKind {
+    Crop,
     Info,
     Log,
     Update,

@@ -1,6 +1,8 @@
 use crate::app::window_manager::{AuxiliaryWindowKind, AuxiliaryWindows};
+use crate::features::crop::CropView;
 use crate::features::home::converter::{
-    ConversionOptions, OutputFormat, available_output_path, convert_file, output_path,
+    ConversionOptions, CropOptions, OutputFormat, ResizeOptions, available_output_path,
+    convert_file, output_path,
 };
 use crate::features::home::settings::{AppSettings, load_settings, save_settings, settings_path};
 use crate::features::info::info_view::InfoView;
@@ -8,12 +10,35 @@ use crate::features::log::log_view::{AppLogs, LogView};
 use crate::features::update::UpdateView;
 use crate::libs::updater::{GitHubRelease, Updater};
 use gpui::{
-    AppContext, Bounds, Context, MouseButton, StatefulInteractiveElement, Window, WindowBounds,
-    WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, size,
+    AppContext, Bounds, Context, FocusHandle, MouseButton, StatefulInteractiveElement, Window,
+    WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
+use image::GenericImageView;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GeometryField {
+    OutputWidth,
+    OutputHeight,
+}
+
+fn format_file_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
 
 // Rufus風のクリーンでコンパクトなWindowsユーティリティ配色
 const BG_WINDOW: u32 = 0xf0f0f0;
@@ -33,6 +58,8 @@ const TEXT_ON_ACCENT: u32 = 0xffffff;
 
 pub struct HomeView {
     files: Vec<PathBuf>,
+    file_sizes: Vec<Option<u64>>,
+    file_dimensions: Vec<Option<(u32, u32)>>,
     output_dir: Option<PathBuf>,
     name_template: String,
     format: OutputFormat,
@@ -40,6 +67,16 @@ pub struct HomeView {
     png_compression: u8,
     gif_colors: usize,
     ico_sizes: Vec<u16>,
+    crop_x: u32,
+    crop_y: u32,
+    crop_width: u32,
+    crop_height: u32,
+    output_width: u32,
+    output_height: u32,
+    dimension_focus: FocusHandle,
+    active_dimension: Option<GeometryField>,
+    dimension_input: String,
+    replace_dimension_on_input: bool,
     settings_path: PathBuf,
     completed: usize,
     is_converting: bool,
@@ -67,6 +104,8 @@ impl HomeView {
         };
         Self {
             files: Vec::new(),
+            file_sizes: Vec::new(),
+            file_dimensions: Vec::new(),
             output_dir,
             name_template: settings.name_template,
             format: settings.format,
@@ -81,6 +120,16 @@ impl HomeView {
                 .into_iter()
                 .filter(|size| [16, 24, 32, 48, 64, 128, 256].contains(size))
                 .collect(),
+            crop_x: 0,
+            crop_y: 0,
+            crop_width: 0,
+            crop_height: 0,
+            output_width: 0,
+            output_height: 0,
+            dimension_focus: cx.focus_handle(),
+            active_dimension: None,
+            dimension_input: String::new(),
+            replace_dimension_on_input: false,
             settings_path,
             completed: 0,
             is_converting: false,
@@ -124,10 +173,45 @@ impl HomeView {
             )
             .pick_files()
         {
+            let previous_file_count = self.files.len();
             for path in paths {
                 if !self.files.contains(&path) {
+                    let size = match std::fs::metadata(&path) {
+                        Ok(metadata) => Some(metadata.len()),
+                        Err(error) => {
+                            self.log(
+                                format!(
+                                    "ファイルサイズを取得できません: {} ({error})",
+                                    path.display()
+                                ),
+                                cx,
+                            );
+                            None
+                        }
+                    };
+                    let dimensions = match image::image_dimensions(&path) {
+                        Ok(dimensions) => Some(dimensions),
+                        Err(error) => {
+                            self.log(
+                                format!("画像サイズを取得できません: {} ({error})", path.display()),
+                                cx,
+                            );
+                            None
+                        }
+                    };
                     self.files.push(path);
+                    self.file_sizes.push(size);
+                    self.file_dimensions.push(dimensions);
                 }
+            }
+            if self.files.len() != previous_file_count {
+                let dimensions = self
+                    .file_dimensions
+                    .first()
+                    .and_then(|dimensions| *dimensions);
+                (self.output_width, self.output_height) = dimensions.unwrap_or((0, 0));
+                self.active_dimension = None;
+                self.dimension_input.clear();
             }
             self.completed = 0;
             self.log(
@@ -145,6 +229,12 @@ impl HomeView {
             return;
         }
         self.files.clear();
+        self.file_sizes.clear();
+        self.file_dimensions.clear();
+        self.output_width = 0;
+        self.output_height = 0;
+        self.active_dimension = None;
+        self.dimension_input.clear();
         self.completed = 0;
         self.log("ファイル一覧をクリアしました。".to_string(), cx);
         cx.notify();
@@ -267,6 +357,131 @@ impl HomeView {
         cx.notify();
     }
 
+    fn begin_dimension_edit(&mut self, field: GeometryField, cx: &mut Context<Self>) {
+        self.active_dimension = Some(field);
+        self.dimension_input = match field {
+            GeometryField::OutputWidth => self.output_width.to_string(),
+            GeometryField::OutputHeight => self.output_height.to_string(),
+        };
+        self.replace_dimension_on_input = true;
+        cx.notify();
+    }
+
+    fn handle_dimension_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(field) = self.active_dimension else {
+            return;
+        };
+        let key = event.keystroke.key.as_str();
+        if key == "enter" {
+            self.active_dimension = None;
+            cx.notify();
+            return;
+        }
+        if key == "backspace" {
+            self.dimension_input.pop();
+            self.replace_dimension_on_input = false;
+        } else if let Some(character) = event.keystroke.key_char.as_deref()
+            && character
+                .chars()
+                .all(|character| character.is_ascii_digit())
+        {
+            if self.replace_dimension_on_input {
+                self.dimension_input.clear();
+                self.replace_dimension_on_input = false;
+            }
+            self.dimension_input.push_str(character);
+        } else {
+            return;
+        }
+
+        if let Ok(value) = self.dimension_input.parse::<u32>() {
+            match field {
+                GeometryField::OutputWidth => self.output_width = value,
+                GeometryField::OutputHeight => self.output_height = value,
+            }
+        } else if self.dimension_input.is_empty() {
+            match field {
+                GeometryField::OutputWidth => self.output_width = 0,
+                GeometryField::OutputHeight => self.output_height = 0,
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_crop_view(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if cx.update_global(|windows: &mut AuxiliaryWindows, cx| {
+            windows.activate_if_open(AuxiliaryWindowKind::Crop, cx)
+        }) {
+            return;
+        }
+        let Some(path) = self.files.first().cloned() else {
+            self.log("トリミングする画像を先に選択してください。".to_string(), cx);
+            cx.notify();
+            return;
+        };
+        let image = match image::open(&path) {
+            Ok(image) => image,
+            Err(error) => {
+                self.log(
+                    format!("画像をプレビューできません: {} ({error})", path.display()),
+                    cx,
+                );
+                cx.notify();
+                return;
+            }
+        };
+        let (source_width, source_height) = image.dimensions();
+        let home = cx.entity();
+        let crop = CropOptions {
+            x: self.crop_x,
+            y: self.crop_y,
+            width: self.crop_width,
+            height: self.crop_height,
+        };
+        let bounds = WindowBounds::centered(size(px(900.), px(700.)), cx);
+        match cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                window_min_size: Some(size(px(900.), px(700.))),
+                kind: WindowKind::Normal,
+                is_resizable: false,
+                ..WindowOptions::default()
+            },
+            move |_window, cx| {
+                cx.new(|_| CropView::new(path, source_width, source_height, image, crop, home))
+            },
+        ) {
+            Ok(handle) => {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                cx.update_global(|windows: &mut AuxiliaryWindows, _| {
+                    windows.register(AuxiliaryWindowKind::Crop, handle.into());
+                });
+                self.log("トリミング用の画像プレビューを開きました。".to_string(), cx);
+            }
+            Err(error) => {
+                self.log(format!("トリミング画面を開けませんでした: {error}"), cx);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn apply_crop(&mut self, crop: CropOptions, cx: &mut Context<Self>) {
+        self.crop_x = crop.x;
+        self.crop_y = crop.y;
+        self.crop_width = crop.width;
+        self.crop_height = crop.height;
+        self.output_width = crop.width;
+        self.output_height = crop.height;
+        self.log(
+            format!(
+                "トリミング範囲を設定しました: X {} px / Y {} px / {}×{} px",
+                crop.x, crop.y, crop.width, crop.height
+            ),
+            cx,
+        );
+        cx.notify();
+    }
+
     fn start_conversion(&mut self, cx: &mut Context<Self>) {
         if self.files.is_empty() {
             self.log("先に変換する画像を選択してください。".to_string(), cx);
@@ -278,17 +493,32 @@ impl HomeView {
             cx.notify();
             return;
         }
+        if (self.crop_width == 0) != (self.crop_height == 0) {
+            self.log("トリミング幅と高さは両方指定してください。".to_string(), cx);
+            cx.notify();
+            return;
+        }
 
         let files = self.files.clone();
         let output_dir = self.output_dir.clone();
         let template = self.name_template.clone();
-        let options = ConversionOptions {
+        let options = Arc::new(ConversionOptions {
             format: self.format,
             jpeg_quality: self.jpeg_quality,
             png_compression: self.png_compression,
             gif_colors: self.gif_colors,
             ico_sizes: self.ico_sizes.clone(),
-        };
+            crop: (self.crop_width > 0).then_some(CropOptions {
+                x: self.crop_x,
+                y: self.crop_y,
+                width: self.crop_width,
+                height: self.crop_height,
+            }),
+            resize: (self.output_width > 0 || self.output_height > 0).then_some(ResizeOptions {
+                width: self.output_width,
+                height: self.output_height,
+            }),
+        });
 
         self.completed = 0;
         self.is_converting = true;
@@ -310,13 +540,7 @@ impl HomeView {
                     index,
                     total,
                 ));
-                let conversion_options = ConversionOptions {
-                    format: options.format,
-                    jpeg_quality: options.jpeg_quality,
-                    png_compression: options.png_compression,
-                    gif_colors: options.gif_colors,
-                    ico_sizes: options.ico_sizes.clone(),
-                };
+                let conversion_options = Arc::clone(&options);
                 let conversion_output = output.clone();
                 let conversion =
                     cx.background_executor()
@@ -641,6 +865,65 @@ impl HomeView {
             .child(div().w(px(18.)).h(px(18.)).child(img(icon).size_full()))
             .on_mouse_up(MouseButton::Left, on_click)
     }
+
+    fn dimension_input(
+        &mut self,
+        label: &'static str,
+        field: GeometryField,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let value = match field {
+            GeometryField::OutputWidth => self.output_width,
+            GeometryField::OutputHeight => self.output_height,
+        };
+        let active = self.active_dimension == Some(field);
+        let displayed = if active {
+            self.dimension_input.clone()
+        } else {
+            value.to_string()
+        };
+        let field_for_click = field;
+        div().flex_1().child(Self::form_row(
+            label,
+            div()
+                .w(px(100.))
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(rgb(BG_SUBTLE))
+                .border_1()
+                .border_color(rgb(if active { BORDER_ACCENT } else { BORDER }))
+                .text_xs()
+                .text_color(rgb(TEXT_PRIMARY))
+                .child(if active {
+                    displayed
+                } else {
+                    format!("{displayed} px")
+                })
+                .track_focus(&self.dimension_focus)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, _, _, cx| {
+                        view.begin_dimension_edit(field_for_click, cx)
+                    }),
+                )
+                .on_key_down(
+                    cx.listener(|view, event, _, cx| view.handle_dimension_key(event, cx)),
+                ),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_file_size;
+
+    #[test]
+    fn formats_file_sizes_in_readable_units() {
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(1536), "1.5 KB");
+        assert_eq!(format_file_size(2 * 1024 * 1024), "2.0 MB");
+    }
 }
 
 impl Render for HomeView {
@@ -690,6 +973,18 @@ impl Render for HomeView {
                         .and_then(|name| name.to_str())
                         .unwrap_or("不明なファイル");
                     let parent = path.parent().and_then(|dir| dir.to_str()).unwrap_or("");
+                    let file_size = self
+                        .file_sizes
+                        .get(idx)
+                        .and_then(|size| *size)
+                        .map(format_file_size)
+                        .unwrap_or_else(|| "取得不可".to_string());
+                    let dimensions = self
+                        .file_dimensions
+                        .get(idx)
+                        .and_then(|dimensions| *dimensions)
+                        .map(|(width, height)| format!("{width}×{height} px"))
+                        .unwrap_or_else(|| "寸法取得不可".to_string());
                     div()
                         .flex()
                         .items_center()
@@ -704,7 +999,7 @@ impl Render for HomeView {
                             div()
                                 .text_xs()
                                 .text_color(rgb(TEXT_PRIMARY))
-                                .child(filename.to_string()),
+                                .child(format!("{filename}  ({file_size}, {dimensions})")),
                         )
                         .child(
                             div()
@@ -732,6 +1027,12 @@ impl Render for HomeView {
         } else {
             self.name_template.clone()
         };
+        let source_dimensions = self
+            .file_dimensions
+            .first()
+            .and_then(|dimensions| *dimensions)
+            .map(|(width, height)| format!("{width} × {height} px"))
+            .unwrap_or_else(|| "未選択".to_string());
 
         div()
             .flex()
@@ -906,6 +1207,75 @@ impl Render for HomeView {
                                     )
                             })),
                     ))
+                    .child(Self::render_group(
+                        "トリミング",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(Self::form_row(
+                                "画像上をドラッグして範囲指定",
+                                Self::utility_button(
+                                    "トリミング...",
+                                    false,
+                                    cx.listener(Self::open_crop_view),
+                                ),
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("切り出し範囲の指定・変更はプレビュー画面で行います"),
+                            ),
+                    ))
+                    .child(Self::render_group(
+                        "画像サイズ",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(Self::form_row(
+                                "選択した元画像",
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(source_dimensions),
+                            ))
+                            .child(Self::form_row(
+                                "出力サイズ",
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(format!(
+                                        "{} px × {} px",
+                                        self.output_width, self.output_height
+                                    )),
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(self.dimension_input(
+                                        "幅",
+                                        GeometryField::OutputWidth,
+                                        cx,
+                                    ))
+                                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("×"))
+                                    .child(self.dimension_input(
+                                        "高さ",
+                                        GeometryField::OutputHeight,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("クリックして px 数値を入力。トリミング適用時は切り出しサイズを設定"),
+                            ),
+                    ))
                     // 4. フォーマット詳細オプション
                     .child(Self::render_group(
                         "変換オプション",
@@ -1070,5 +1440,6 @@ impl Render for HomeView {
                         cx.listener(Self::close_window),
                     )),
             )
+            .into_any_element()
     }
 }

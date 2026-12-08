@@ -1,4 +1,7 @@
-use gpui::{Context, MouseButton, StatefulInteractiveElement, Window, div, prelude::*, rgb};
+use gpui::{
+    Context, MouseButton, SharedString, StatefulInteractiveElement, Window, div, prelude::*, rgb,
+};
+use std::collections::VecDeque;
 
 const BG_WINDOW: u32 = 0xf0f0f0;
 const BG_SURFACE: u32 = 0xffffff;
@@ -11,20 +14,20 @@ const TEXT_PRIMARY: u32 = 0x1a1a1a;
 const TEXT_MUTED: u32 = 0x5c5c5c;
 
 pub struct AppLogs {
-    entries: Vec<String>,
+    entries: VecDeque<SharedString>,
 }
 
 impl AppLogs {
     pub fn new() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: VecDeque::new(),
         }
     }
 
     pub fn push(&mut self, entry: String) {
-        self.entries.push(entry);
+        self.entries.push_back(entry.into());
         if self.entries.len() > 500 {
-            self.entries.remove(0);
+            self.entries.pop_front();
         }
     }
 
@@ -36,7 +39,7 @@ impl AppLogs {
 impl gpui::Global for AppLogs {}
 
 pub struct LogView {
-    entries: Vec<String>,
+    entries: VecDeque<SharedString>,
     _subscription: gpui::Subscription,
 }
 
@@ -158,5 +161,22 @@ impl Render for LogView {
                             }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_latest_500_entries_in_order() {
+        let mut logs = AppLogs::new();
+        for index in 0..501 {
+            logs.push(index.to_string());
+        }
+
+        assert_eq!(logs.entries.len(), 500);
+        assert_eq!(logs.entries.front().unwrap().to_string(), "1");
+        assert_eq!(logs.entries.back().unwrap().to_string(), "500");
     }
 }

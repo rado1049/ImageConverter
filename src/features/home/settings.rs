@@ -51,7 +51,35 @@ pub fn settings_path() -> PathBuf {
 pub fn load_settings(path: &PathBuf) -> (AppSettings, Option<String>) {
     match fs::read_to_string(path) {
         Ok(contents) => match toml::from_str::<AppSettings>(&contents) {
-            Ok(settings) => (settings, None),
+            Ok(settings) => {
+                let has_legacy_temporary_size = contents
+                    .parse::<toml::Value>()
+                    .ok()
+                    .and_then(|value| {
+                        value.as_table().map(|table| {
+                            table.contains_key("output_width")
+                                || table.contains_key("output_height")
+                                || table.contains_key("crop_x")
+                                || table.contains_key("crop_y")
+                                || table.contains_key("crop_width")
+                                || table.contains_key("crop_height")
+                        })
+                    })
+                    .unwrap_or(false);
+                if has_legacy_temporary_size {
+                    match save_settings(path, &settings) {
+                        Ok(()) => (settings, None),
+                        Err(error) => (
+                            settings,
+                            Some(format!(
+                                "不要になった出力サイズ・トリミング設定を削除できませんでした: {error}"
+                            )),
+                        ),
+                    }
+                } else {
+                    (settings, None)
+                }
+            }
             Err(error) => (
                 AppSettings::default(),
                 Some(format!(
@@ -150,6 +178,40 @@ mod tests {
         assert!(restored.custom_output_dir);
         assert_eq!(restored.name_template, settings.name_template);
         assert_eq!(restored.ico_sizes, vec![16, 32, 256]);
+        assert!(!toml.contains("output_width"));
+        assert!(!toml.contains("output_height"));
+        assert!(!toml.contains("crop_width"));
+        assert!(!toml.contains("crop_height"));
+    }
+
+    #[test]
+    fn legacy_output_dimensions_are_removed_from_existing_settings() {
+        let path = std::env::temp_dir().join(format!(
+            "image-converter-settings-legacy-size-{}.toml",
+            std::process::id()
+        ));
+        fs::write(
+            &path,
+            r#"
+output_width = 320
+output_height = 240
+crop_x = 10
+crop_y = 20
+crop_width = 300
+crop_height = 200
+"#,
+        )
+        .unwrap();
+        let (_, warning) = load_settings(&path);
+        assert!(warning.is_none());
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("output_width"));
+        assert!(!saved.contains("output_height"));
+        assert!(!saved.contains("crop_x"));
+        assert!(!saved.contains("crop_y"));
+        assert!(!saved.contains("crop_width"));
+        assert!(!saved.contains("crop_height"));
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

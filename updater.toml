@@ -5,7 +5,7 @@ owner = "rado1049"
 # GitHub repository name
 repo = "ImageConverter"
 # Current application version (e.g. "0.1.0")
-current_version = "0.1.0"
+current_version = "0.2.0"
 # Include pre-release versions when checking updates
 include_prerelease = false
 # Target binary asset filename pattern to download

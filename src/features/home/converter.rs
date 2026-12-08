@@ -3,7 +3,7 @@ use image::codecs::ico::{IcoEncoder, IcoFrame};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::codecs::webp::WebPEncoder;
-use image::{DynamicImage, ExtendedColorType, ImageEncoder, RgbaImage};
+use image::{DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -39,6 +39,22 @@ pub struct ConversionOptions {
     pub png_compression: u8,
     pub gif_colors: usize,
     pub ico_sizes: Vec<u16>,
+    pub crop: Option<CropOptions>,
+    pub resize: Option<ResizeOptions>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CropOptions {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResizeOptions {
+    pub width: u32,
+    pub height: u32,
 }
 
 pub fn output_path(
@@ -92,6 +108,7 @@ pub fn convert_file(
     options: &ConversionOptions,
 ) -> Result<(), String> {
     let image = image::open(input).map_err(|error| error.to_string())?;
+    let image = process_image(image, options)?;
     let parent = output
         .parent()
         .ok_or_else(|| "出力先フォルダがありません".to_string())?;
@@ -123,10 +140,75 @@ pub fn convert_file(
     result
 }
 
+fn process_image(
+    mut image: DynamicImage,
+    options: &ConversionOptions,
+) -> Result<DynamicImage, String> {
+    if let Some(crop) = options.crop {
+        let (source_width, source_height) = image.dimensions();
+        if crop.width == 0
+            || crop.height == 0
+            || crop
+                .x
+                .checked_add(crop.width)
+                .is_none_or(|right| right > source_width)
+            || crop
+                .y
+                .checked_add(crop.height)
+                .is_none_or(|bottom| bottom > source_height)
+        {
+            return Err(format!(
+                "トリミング範囲（{}×{}、位置 {}:{}）が画像サイズ {}×{} の範囲外です",
+                crop.width, crop.height, crop.x, crop.y, source_width, source_height
+            ));
+        }
+        image = image.crop_imm(crop.x, crop.y, crop.width, crop.height);
+    }
+
+    if let Some(resize) = options.resize {
+        if resize.width == 0 && resize.height == 0 {
+            return Ok(image);
+        }
+        let (source_width, source_height) = image.dimensions();
+        let (width, height) = match (resize.width, resize.height) {
+            (0, height) => (
+                ((f64::from(source_width) * f64::from(height) / f64::from(source_height))
+                    .round()
+                    .max(1.0)) as u32,
+                height,
+            ),
+            (width, 0) => (
+                width,
+                ((f64::from(source_height) * f64::from(width) / f64::from(source_width))
+                    .round()
+                    .max(1.0)) as u32,
+            ),
+            (width, height) => (width, height),
+        };
+        image = image.resize_exact(width, height, image::imageops::FilterType::Lanczos3);
+    }
+
+    Ok(image)
+}
+
 fn encode_jpeg(image: DynamicImage, output: File, quality: u8) -> image::ImageResult<()> {
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
-    let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+    let rgb_capacity = rgba
+        .as_raw()
+        .len()
+        .checked_div(4)
+        .and_then(|pixels| pixels.checked_mul(3))
+        .ok_or_else(|| {
+            image::ImageError::IoError(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "JPEG image is too large",
+            ))
+        })?;
+    let mut rgb = Vec::new();
+    rgb.try_reserve_exact(rgb_capacity).map_err(|error| {
+        image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::Other, error))
+    })?;
     for pixel in rgba.pixels() {
         let alpha = u32::from(pixel[3]);
         for channel in &pixel.0[..3] {
@@ -338,6 +420,8 @@ mod tests {
                 png_compression: 6,
                 gif_colors: 64,
                 ico_sizes: vec![16, 32, 64],
+                crop: None,
+                resize: None,
             };
             convert_file(&input, &output, &options).unwrap();
             image::open(&output).unwrap();
@@ -345,5 +429,59 @@ mod tests {
         let ico = fs::read(directory.join("result.ico")).unwrap();
         assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 3);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn crops_and_resizes_while_preserving_aspect_ratio_when_one_dimension_is_zero() {
+        let directory =
+            std::env::temp_dir().join(format!("image-converter-crop-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let input = directory.join("source.png");
+        let output = directory.join("result.png");
+        RgbaImage::from_pixel(20, 10, image::Rgba([120, 40, 200, 255]))
+            .save(&input)
+            .unwrap();
+        let options = ConversionOptions {
+            format: OutputFormat::Png,
+            jpeg_quality: 90,
+            png_compression: 6,
+            gif_colors: 256,
+            ico_sizes: vec![16],
+            crop: Some(CropOptions {
+                x: 2,
+                y: 1,
+                width: 8,
+                height: 5,
+            }),
+            resize: Some(ResizeOptions {
+                width: 16,
+                height: 0,
+            }),
+        };
+
+        convert_file(&input, &output, &options).unwrap();
+        assert_eq!(image::image_dimensions(&output).unwrap(), (16, 10));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rejects_a_crop_outside_the_source_image() {
+        let image = DynamicImage::ImageRgba8(RgbaImage::new(10, 10));
+        let options = ConversionOptions {
+            format: OutputFormat::Png,
+            jpeg_quality: 90,
+            png_compression: 6,
+            gif_colors: 256,
+            ico_sizes: vec![16],
+            crop: Some(CropOptions {
+                x: 8,
+                y: 0,
+                width: 4,
+                height: 4,
+            }),
+            resize: None,
+        };
+
+        assert!(process_image(image, &options).is_err());
     }
 }
