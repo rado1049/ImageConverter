@@ -14,6 +14,7 @@ use gpui::{
     WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
 use image::GenericImageView;
+use rayon::prelude::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -38,6 +39,16 @@ fn format_file_size(bytes: u64) -> String {
         unit += 1;
     }
     format!("{value:.1} {}", UNITS[unit])
+}
+
+fn conversion_weight(dimensions: Option<(u32, u32)>, size: Option<u64>) -> f64 {
+    if let Some((width, height)) = dimensions {
+        let pixels = u64::from(width).saturating_mul(u64::from(height));
+        if pixels > 0 {
+            return pixels as f64;
+        }
+    }
+    size.unwrap_or(1) as f64
 }
 
 // Rufus風のクリーンでコンパクトなWindowsユーティリティ配色
@@ -79,6 +90,7 @@ pub struct HomeView {
     replace_dimension_on_input: bool,
     settings_path: PathBuf,
     completed: usize,
+    current_progress: f32,
     is_converting: bool,
     is_checking_update: bool,
 }
@@ -132,6 +144,7 @@ impl HomeView {
             replace_dimension_on_input: false,
             settings_path,
             completed: 0,
+            current_progress: 0.0,
             is_converting: false,
             is_checking_update: false,
         };
@@ -504,6 +517,13 @@ impl HomeView {
         }
 
         let files = self.files.clone();
+        let progress_weights = self
+            .file_dimensions
+            .iter()
+            .zip(self.file_sizes.iter())
+            .map(|(dimensions, size)| conversion_weight(*dimensions, *size))
+            .collect::<Vec<_>>();
+        let total_progress_weight = progress_weights.iter().copied().sum::<f64>().max(1.0);
         let output_dir = self.output_dir.clone();
         let template = self.name_template.clone();
         let options = Arc::new(ConversionOptions {
@@ -525,48 +545,122 @@ impl HomeView {
         });
 
         self.completed = 0;
+        self.current_progress = 0.0;
         self.is_converting = true;
         self.log(format!("{} 個の画像を変換します。", files.len()), cx);
+        if let Some(crop) = options.crop {
+            self.log(
+                format!(
+                    "変換設定: トリミング {}×{} px、開始位置 {}:{}",
+                    crop.width, crop.height, crop.x, crop.y
+                ),
+                cx,
+            );
+        }
+        if let Some(resize) = options.resize {
+            self.log(
+                format!(
+                    "変換設定: リサイズ幅 {} px、リサイズ高さ {} px",
+                    resize.width, resize.height
+                ),
+                cx,
+            );
+        }
+        self.log(
+            format!(
+                "変換設定: 出力形式 {}、JPEG品質 {}、PNG圧縮レベル {}、GIF色数 {}",
+                options.format.extension(),
+                options.jpeg_quality,
+                options.png_compression,
+                options.gif_colors
+            ),
+            cx,
+        );
         cx.notify();
 
         cx.spawn(async move |this, cx| {
             let total = files.len();
-            for (index, input) in files.into_iter().enumerate() {
-                let destination = output_dir
-                    .clone()
-                    .or_else(|| input.parent().map(PathBuf::from))
-                    .unwrap_or_else(|| PathBuf::from("."));
-                let output = available_output_path(&output_path(
-                    &input,
-                    &destination,
-                    &template,
-                    options.format,
-                    index,
-                    total,
-                ));
-                let conversion_options = Arc::clone(&options);
-                let conversion_output = output.clone();
-                let conversion =
-                    cx.background_executor()
-                        .spawn(async move {
-                            convert_file(&input, &conversion_output, &conversion_options)
-                        })
-                        .await;
+            let mut completed_progress_weight = 0.0;
+            let batch_size = thread::available_parallelism()
+                .map(|parallelism| parallelism.get().clamp(2, 4))
+                .unwrap_or(2);
 
-                let _ = this.update(cx, |view, cx| {
-                    view.completed += 1;
-                    match conversion {
-                        Ok(()) => view.log(format!("変換完了: {}", output.display()), cx),
-                        Err(error) => {
-                            view.log(format!("変換失敗: {} ({error})", output.display()), cx)
-                        }
+            for batch in files.chunks(batch_size).enumerate() {
+                let (batch_index, batch_files) = batch;
+                let start_index = batch_index * batch_size;
+                let batch_files = batch_files.to_vec();
+                for (batch_offset, input) in batch_files.iter().enumerate() {
+                    let index = start_index + batch_offset;
+                    let file_number = index + 1;
+                    let file_name = input
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("不明なファイル");
+                    let _ = this.update(cx, |view, cx| {
+                        view.log(format!("[{file_number}/{total}] 処理開始: {file_name}"), cx);
+                        cx.notify();
+                    });
+                }
+                let batch_output_dir = output_dir.clone();
+                let batch_template = template.clone();
+                let batch_options = Arc::clone(&options);
+                let jobs = cx
+                    .background_executor()
+                    .spawn(async move {
+                        batch_files
+                            .par_iter()
+                            .enumerate()
+                            .map(|(batch_offset, input)| {
+                                let index = start_index + batch_offset;
+                                let destination = batch_output_dir
+                                    .clone()
+                                    .or_else(|| input.parent().map(PathBuf::from))
+                                    .unwrap_or_else(|| PathBuf::from("."));
+                                let output = available_output_path(&output_path(
+                                    input,
+                                    &destination,
+                                    &batch_template,
+                                    batch_options.format,
+                                    index,
+                                    total,
+                                ));
+                                let result = convert_file(input, &output, &batch_options);
+                                (index + 1, output, result)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+
+                for (file_number, output, conversion) in jobs {
+                    if let Some(weight) = progress_weights.get(file_number - 1) {
+                        completed_progress_weight += *weight;
                     }
-                    cx.notify();
-                });
+                    let _ = this.update(cx, |view, cx| {
+                        view.completed += 1;
+                        view.current_progress =
+                            (completed_progress_weight / total_progress_weight) as f32;
+                        view.current_progress = view.current_progress.clamp(0.0, 1.0);
+                        match conversion {
+                            Ok(()) => view.log(
+                                format!("[{file_number}/{total}] 変換完了: {}", output.display()),
+                                cx,
+                            ),
+                            Err(error) => view.log(
+                                format!(
+                                    "[{file_number}/{total}] 変換失敗: {} ({error})",
+                                    output.display()
+                                ),
+                                cx,
+                            ),
+                        }
+                        cx.notify();
+                    });
+                }
             }
 
             let _ = this.update(cx, |view, cx| {
                 view.is_converting = false;
+                view.current_progress = 1.0;
                 view.log("すべての変換処理が終了しました。".to_string(), cx);
                 cx.notify();
             });
@@ -934,7 +1028,7 @@ impl HomeView {
 
 #[cfg(test)]
 mod tests {
-    use super::format_file_size;
+    use super::{conversion_weight, format_file_size};
 
     #[test]
     fn formats_file_sizes_in_readable_units() {
@@ -942,12 +1036,21 @@ mod tests {
         assert_eq!(format_file_size(1536), "1.5 KB");
         assert_eq!(format_file_size(2 * 1024 * 1024), "2.0 MB");
     }
+
+    #[test]
+    fn conversion_weight_prefers_pixel_count_and_falls_back_to_file_size() {
+        assert_eq!(conversion_weight(Some((1920, 1080)), Some(512)), 1920.0 * 1080.0);
+        assert_eq!(conversion_weight(None, Some(1536)), 1536.0);
+        assert_eq!(conversion_weight(None, None), 1.0);
+    }
 }
 
 impl Render for HomeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let progress = if self.files.is_empty() {
             0.0
+        } else if self.is_converting {
+            self.current_progress.clamp(0.0, 1.0)
         } else {
             (self.completed as f32 / self.files.len() as f32).clamp(0.0, 1.0)
         };

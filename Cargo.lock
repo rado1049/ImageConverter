@@ -4,13 +4,14 @@ version = 4
 
 [[package]]
 name = "ImageConverter"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "embed-resource",
  "gif",
  "gpui",
  "hex",
  "image",
+ "rayon",
  "reqwest",
  "rfd",
  "self-replace",

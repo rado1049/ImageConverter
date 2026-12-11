@@ -3,7 +3,9 @@ use image::codecs::ico::{IcoEncoder, IcoFrame};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::codecs::webp::WebPEncoder;
-use image::{DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder, RgbaImage};
+use image::{
+    DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder, ImageReader, Limits, RgbaImage,
+};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -102,13 +104,30 @@ pub fn available_output_path(requested: &Path) -> PathBuf {
     unreachable!()
 }
 
+#[allow(dead_code)]
 pub fn convert_file(
     input: &Path,
     output: &Path,
     options: &ConversionOptions,
 ) -> Result<(), String> {
-    let image = image::open(input).map_err(|error| error.to_string())?;
+    let image = decode_file(input)?;
     let image = process_image(image, options)?;
+    encode_processed_image(image, output, options)
+}
+
+pub fn decode_file(input: &Path) -> Result<DynamicImage, String> {
+    let mut reader = ImageReader::open(input)
+        .and_then(|reader| reader.with_guessed_format())
+        .map_err(|error| error.to_string())?;
+    reader.limits(Limits::no_limits());
+    reader.decode().map_err(|error| error.to_string())
+}
+
+pub fn encode_processed_image(
+    image: DynamicImage,
+    output: &Path,
+    options: &ConversionOptions,
+) -> Result<(), String> {
     let parent = output
         .parent()
         .ok_or_else(|| "出力先フォルダがありません".to_string())?;
@@ -144,7 +163,13 @@ fn process_image(
     mut image: DynamicImage,
     options: &ConversionOptions,
 ) -> Result<DynamicImage, String> {
-    if let Some(crop) = options.crop {
+    image = crop_image(image, options.crop)?;
+    resize_image(image, options.resize)
+}
+
+fn crop_image(image: DynamicImage, crop: Option<CropOptions>) -> Result<DynamicImage, String> {
+    let mut image = image;
+    if let Some(crop) = crop {
         let (source_width, source_height) = image.dimensions();
         if crop.width == 0
             || crop.height == 0
@@ -164,8 +189,14 @@ fn process_image(
         }
         image = image.crop_imm(crop.x, crop.y, crop.width, crop.height);
     }
+    Ok(image)
+}
 
-    if let Some(resize) = options.resize {
+fn resize_image(
+    mut image: DynamicImage,
+    resize: Option<ResizeOptions>,
+) -> Result<DynamicImage, String> {
+    if let Some(resize) = resize {
         if resize.width == 0 && resize.height == 0 {
             return Ok(image);
         }
